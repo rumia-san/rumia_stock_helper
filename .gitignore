@@ -1,0 +1,9 @@
+# 实验脚本，不提交
+temp/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.env
+.venv/

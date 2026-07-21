@@ -1,0 +1,3 @@
+tickflow>=0.1.24
+numpy
+wcwidth

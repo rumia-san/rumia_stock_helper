@@ -2,7 +2,7 @@ import time
 import numpy as np
 from tickflow import TickFlow
 from table import print_table
-from rs_lib import norm_minmax, get_name
+from rs_lib import norm_minmax, get_name, extract_index_theme, is_index_bond
 
 t_start = time.time()
 N_DAYS = 240
@@ -43,7 +43,7 @@ for sym in symbols:
     results.append((name, sym, sharpe, ret_10, robust_z))
 
 def is_bond(name):
-    return any(k in name for k in ["债", "信用", "国债", "企债", "公司债", "分离债", "地方债"])
+    return is_index_bond(name)
 
 valid = [
     r for r in results
@@ -69,33 +69,17 @@ scores = sharpe_norm * W_SHARPE + recent_norm * W_RECENT + cong_score * W_CONG
 scored = list(zip(results, scores))
 scored.sort(key=lambda x: x[1], reverse=True)
 
-def extract_theme(name):
-    prefixes = ["中证", "上证", "深证", "国证", "全指", "科创", "创业",
-                "成份", "优势", "小盘", "中盘", "大盘",
-                "沪深300", "中证500", "中证1000",
-                "380", "1000", "500", "180", "50"]
-    suffixes = ["等权", "全收益", "净收益", "R价值", "R成长", "波动", "低波"]
-    for p in prefixes:
-        if name.startswith(p):
-            name = name[len(p):]
-            break
-    for s in suffixes:
-        if name.endswith(s):
-            name = name[:-len(s)]
-            break
-    return name
-
 seen = set()
 diverse = []
 for (name, sym, sh, r10, rz), sc in scored:
-    theme = extract_theme(name)
+    theme = extract_index_theme(name)
     if theme not in seen:
         seen.add(theme)
         diverse.append(((name, sym, sh, r10, rz), sc))
 
 rows = []
 for (name, sym, sh, r10, rz), sc in diverse[:20]:
-    theme = extract_theme(name)
+    theme = extract_index_theme(name)
     flag = "⚠️过热" if rz > 2 else ("🌡偏高" if rz > 1 else "")
     rows.append((name, sym, theme, f"{sh:>6.2f}", f"{r10:>7.1%}", f"{rz:>8.2f}", f"{sc:>6.4f}", flag))
 

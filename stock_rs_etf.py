@@ -65,7 +65,8 @@ import time
 import numpy as np
 from tickflow import TickFlow
 from table import print_table
-from rs_lib import with_rate_retry, robust_z, extract_theme, is_bond_or_money, get_name
+from rs_lib import (with_rate_retry, robust_z, extract_theme, is_bond_or_money,
+                    get_name, momentum_factors, bollinger_pct_b)
 
 # =====================================================================
 # 可调参数区
@@ -140,16 +141,11 @@ for sym in all_symbols:
         continue  # 次新 ETF / 长期停牌：历史不足，跳过
 
     df = df.sort_values("trade_date").reset_index(drop=True)
-    close = df["close"].astype(float)
+    factors = momentum_factors(df, bm_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
+    if factors is None:
+        continue  # 与基准对齐后历史仍不足
 
-    # ---- 对数日收益序列，索引设为 trade_date ----
-    ret = np.log(close / close.shift(1))
-    ret.index = df["trade_date"]
-
-    # ---- 相对大盘的日超额对数收益（按交易日对齐） ----
-    excess = (ret - bm_ret.reindex(ret.index)).dropna()
-    if len(excess) < RS_WIN:
-        continue
+    rs120, acc, vol_annual, dd60, ret10 = factors
 
     name = get_name(df, sym)
 
@@ -157,33 +153,9 @@ for sym in all_symbols:
     if is_bond_or_money(name):
         continue
 
-    # ---- F1 相对强度 RS120 ----
-    rs120 = excess.iloc[-RS_WIN:].sum()
-
-    # ---- F2 加速度 ACC = RS60(t) - RS60(t-60) ----
-    rs_now = excess.iloc[-ACC_WIN:].sum()
-    rs_prev = excess.iloc[-RS_WIN:-ACC_WIN].sum()
-    acc = rs_now - rs_prev
-
-    # ---- F3 年化波动率 ----
-    vol_daily = ret.iloc[-VOL_WIN:].std()
-    vol_annual = vol_daily * np.sqrt(252) if np.isfinite(vol_daily) else np.nan
-
-    # ---- F4 距高点回撤 dd60 + 近10日收益 ret10 ----
-    # dd60 = 1 - 最新价 / 近60日最高收盘价（含当日）；ret10 = 近10日涨跌幅。
-    if len(close) < 2:
-        continue
-    win_high = close.iloc[-DD_WIN - 1:-1].max()  # 不含当日，避免当日破位误报
-    dd60 = 1 - close.iloc[-1] / win_high if win_high > 0 else np.nan
-    ret10 = close.iloc[-1] / close.iloc[-11] - 1
-
     # ---- 超买判据：布林 %B（超买警示用） ----
     # %B = (C - 下轨)/(上轨 - 下轨)，跨越上轨(>1)即偏离2σ，属极端拉伸。
-    bb_ma = close.rolling(BB_WIN).mean().iloc[-1]
-    bb_std = close.rolling(BB_WIN).std().iloc[-1]
-    upper = bb_ma + BB_STD * bb_std
-    lower = bb_ma - BB_STD * bb_std
-    pct_b = (close.iloc[-1] - lower) / (upper - lower) if (upper - lower) > 0 else np.nan
+    pct_b = bollinger_pct_b(df["close"].astype(float), BB_WIN, BB_STD)
 
     if not (np.isfinite(rs120) and np.isfinite(acc) and np.isfinite(vol_annual)
             and np.isfinite(dd60) and np.isfinite(ret10) and np.isfinite(pct_b)):
@@ -196,7 +168,7 @@ for sym in all_symbols:
         continue
 
     # ---- 基金规模 = 最新净值 × 总份额（仅展示用） ----
-    fund_size = total_shares.get(sym, 0) * close.iloc[-1]
+    fund_size = total_shares.get(sym, 0) * df["close"].astype(float).iloc[-1]
 
     results.append((name, sym, rs120, acc, vol_annual, fund_size, dd60, ret10, pct_b))
 

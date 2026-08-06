@@ -78,7 +78,8 @@ import time
 import numpy as np
 from tickflow import TickFlow
 from table import print_table
-from rs_lib import with_rate_retry, robust_z, neutralize, board_limit, get_name
+from rs_lib import (with_rate_retry, robust_z, neutralize, board_limit,
+                    get_name, momentum_factors, count_limit_boards)
 
 # =====================================================================
 # 可调参数区
@@ -158,20 +159,11 @@ for sym in all_symbols:
         continue  # 次新股 / 长期停牌：历史不足，跳过
 
     df = df.sort_values("trade_date").reset_index(drop=True)
-    close = df["close"].astype(float)
-
-    # ---- 对数日收益序列，索引设为 trade_date ----
-    # 用对数收益以契合 RS 的 ln 定义，且便于跨区间累加。
-    ret = np.log(close / close.shift(1))
-    ret.index = df["trade_date"]
-
-    # ---- 个股相对大盘的日超额对数收益 ----
-    # 基准收益按个股交易日 reindex 对齐；个股停牌日自然产生 NaN，
-    # dropna 后仅保留两者都有交易的日期，保证区间对齐。
-    excess = (ret - bm_ret.reindex(ret.index)).dropna()
-
-    if len(excess) < RS_WIN:
+    factors = momentum_factors(df, bm_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
+    if factors is None:
         continue  # 与基准对齐后历史仍不足
+
+    rs120, acc, vol_annual, dd60, ret10 = factors
 
     name = get_name(df, sym)
 
@@ -179,52 +171,17 @@ for sym in all_symbols:
     if ST_EXCLUDE and "ST" in name.upper():
         continue
 
-    # ---- F1 相对强度 RS120 ----
-    # RS120 = 最近120个交易日的日超额对数收益之和
-    #       = ln(C/C_120) - ln(I/I_120)
-    rs120 = excess.iloc[-RS_WIN:].sum()
-
-    # ---- F2 加速度 ACC = RS60(t) - RS60(t-60) ----
-    # rs_now  = 最近60日的超额收益（动量当前水位）
-    # rs_prev = 60日之前那60日的超额收益（前一区间的动量水位）
-    # 两者之差即动量的一阶差分：>0 加速、<0 衰减。
-    rs_now = excess.iloc[-ACC_WIN:].sum()
-    rs_prev = excess.iloc[-RS_WIN:-ACC_WIN].sum()
-    acc = rs_now - rs_prev
-
-    # ---- F3 波动率（年化） ----
-    # 用个股原始日收益（非超额）计算，衡量自身价格风险。
-    vol_daily = ret.iloc[-VOL_WIN:].std()
-    vol_annual = vol_daily * np.sqrt(252) if np.isfinite(vol_daily) else np.nan
-
-    # ---- F4 距高点回撤（拦截"已调头/超回调"） ----
-    # dd60 = 距近60日最高收盘价的回撤（不含当日，用之前60日）
-    peak60 = close.iloc[-DD_WIN - 1:-1].max()
-    dd60 = 1 - close.iloc[-1] / peak60 if peak60 > 0 else 0.0
-
-    # ---- 近10日收益（判"已调头"） ----
-    ret10 = close.iloc[-1] / close.iloc[-11] - 1 if len(close) >= 11 else np.nan
-
     # ---- 连续涨停天数 lb（连板妖股判据） ----
     # 从最新日往回数连续收涨停的天数；涨停按对应板块的涨跌停幅度 ±1% 容差判定。
     limit = board_limit(name, sym)
-    lb = 0
-    if limit is not None:
-        day_ret = close.pct_change()
-        for r in reversed(day_ret.tolist()):
-            if r is None or np.isnan(r):
-                break
-            if r >= limit - 0.01:
-                lb += 1
-            else:
-                break
+    lb = count_limit_boards(df["close"].astype(float), limit)
 
     if not (np.isfinite(rs120) and np.isfinite(acc) and np.isfinite(vol_annual)
             and np.isfinite(dd60) and np.isfinite(ret10)):
         continue
 
     # ---- 总市值 = 最新收盘价 × 总股本 ----
-    mcap = total_shares.get(sym, 0) * close.iloc[-1]
+    mcap = total_shares.get(sym, 0) * df["close"].astype(float).iloc[-1]
     if mcap <= 0:
         continue
 

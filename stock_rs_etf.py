@@ -67,6 +67,7 @@ from tickflow import TickFlow
 from table import print_table
 from rs_lib import (with_rate_retry, robust_z, extract_theme, is_bond_or_money,
                     get_name, momentum_factors, bollinger_pct_b)
+from rs_data import fetch_universe, fetch_shares, fetch_klines, fetch_benchmark_log_ret
 
 # =====================================================================
 # 可调参数区
@@ -101,35 +102,16 @@ t_start = time.time()
 
 with TickFlow.free() as tf:
     # ---- 1.1 ETF 池 ----
-    data = tf.universes.get("CN_ETF")
-    all_symbols = data["symbols"]
-    print(f"① 获取沪深 ETF 池共 {len(all_symbols)} 只")
+    all_symbols = fetch_universe(tf, "CN_ETF", "① 获取沪深 ETF 池共")
 
     # ---- 1.2 拉取基金份额（仅用于输出表展示规模列，不参与评分） ----
-    insts = with_rate_retry(tf.instruments.batch, all_symbols)
-    total_shares = {}
-    for inst in insts:
-        total_shares[inst["symbol"]] = inst.get("ext", {}).get("total_shares") or 0
-    print(f"② 拉取标的信息完成，含份额的标的 {len(total_shares)} 只")
+    total_shares = fetch_shares(tf, all_symbols, "② 拉取标的信息完成，含份额的标的")
 
     # ---- 1.3 批量拉取日 K 线（分批 + 限流重试） ----
-    dfs = {}
-    for i in range(0, len(all_symbols), CHUNK):
-        chunk = all_symbols[i:i + CHUNK]
-        part = with_rate_retry(tf.klines.batch, chunk,
-                               period="1d", count=N_DAYS, as_dataframe=True)
-        dfs.update(part)
-        print(f"    已拉取 {min(i + CHUNK, len(all_symbols))}/{len(all_symbols)} ...")
-    print(f"③ 日 K 线拉取完成，返回 {len(dfs)} 只")
+    dfs = fetch_klines(tf, all_symbols, N_DAYS, CHUNK, "③ 日 K 线拉取完成，返回")
 
     # ---- 1.4 基准指数：中证全指 K 线 ----
-    bm = with_rate_retry(tf.klines.get, BENCHMARK,
-                         period="1d", count=N_DAYS, as_dataframe=True)
-    bm = bm.sort_values("trade_date").reset_index(drop=True)
-    bm_close = bm["close"].astype(float)
-    bm_ret = np.log(bm_close / bm_close.shift(1)).dropna()
-    bm_ret.index = bm["trade_date"].iloc[1:]  # 以 trade_date 为索引，便于对齐
-    print(f"④ 基准中证全指({BENCHMARK}) K 线 {len(bm)} 根")
+    bm_log_ret = fetch_benchmark_log_ret(tf, BENCHMARK, N_DAYS, "④ 基准中证全指")
 
 # =====================================================================
 # 2. 逐只计算因子
@@ -141,7 +123,7 @@ for sym in all_symbols:
         continue  # 次新 ETF / 长期停牌：历史不足，跳过
 
     df = df.sort_values("trade_date").reset_index(drop=True)
-    factors = momentum_factors(df, bm_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
+    factors = momentum_factors(df, bm_log_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
     if factors is None:
         continue  # 与基准对齐后历史仍不足
 

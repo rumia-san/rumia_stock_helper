@@ -31,6 +31,7 @@ from table import print_table
 from rs_lib import (with_rate_retry, robust_z, extract_index_theme,
                     is_index_bond, INDEX_EXCLUDE_SYMBOLS,
                     momentum_factors, bollinger_pct_b)
+from rs_data import fetch_universe, fetch_klines, fetch_benchmark_log_ret
 
 # =====================================================================
 # 可调参数区
@@ -64,28 +65,13 @@ t_start = time.time()
 
 with TickFlow.free() as tf:
     # ---- 1.1 指数池 ----
-    data = tf.universes.get("CN_Index")
-    all_symbols = data["symbols"]
-    print(f"① 获取指数池共 {len(all_symbols)} 只")
+    all_symbols = fetch_universe(tf, "CN_Index", "① 获取指数池共")
 
     # ---- 1.2 批量拉取日 K 线（分批 + 限流重试） ----
-    dfs = {}
-    for i in range(0, len(all_symbols), CHUNK):
-        chunk = all_symbols[i:i + CHUNK]
-        part = with_rate_retry(tf.klines.batch, chunk,
-                               period="1d", count=N_DAYS, as_dataframe=True)
-        dfs.update(part)
-        print(f"    已拉取 {min(i + CHUNK, len(all_symbols))}/{len(all_symbols)} ...")
-    print(f"② 日 K 线拉取完成，返回 {len(dfs)} 只")
+    dfs = fetch_klines(tf, all_symbols, N_DAYS, CHUNK, "② 日 K 线拉取完成，返回")
 
     # ---- 1.3 基准指数：中证全指 K 线 ----
-    bm = with_rate_retry(tf.klines.get, BENCHMARK,
-                         period="1d", count=N_DAYS, as_dataframe=True)
-    bm = bm.sort_values("trade_date").reset_index(drop=True)
-    bm_close = bm["close"].astype(float)
-    bm_ret = np.log(bm_close / bm_close.shift(1)).dropna()
-    bm_ret.index = bm["trade_date"].iloc[1:]  # 以 trade_date 为索引，便于对齐
-    print(f"③ 基准中证全指({BENCHMARK}) K 线 {len(bm)} 根")
+    bm_log_ret = fetch_benchmark_log_ret(tf, BENCHMARK, N_DAYS, "③ 基准中证全指")
 
 # =====================================================================
 # 2. 逐只计算因子
@@ -97,7 +83,7 @@ for sym in all_symbols:
         continue  # 次新指数 / 长期停更：历史不足，跳过
 
     df = df.sort_values("trade_date").reset_index(drop=True)
-    factors = momentum_factors(df, bm_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
+    factors = momentum_factors(df, bm_log_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
     if factors is None:
         continue  # 与基准对齐后历史仍不足
 

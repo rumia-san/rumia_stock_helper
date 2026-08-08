@@ -80,6 +80,7 @@ from tickflow import TickFlow
 from table import print_table
 from rs_lib import (with_rate_retry, robust_z, neutralize, board_limit,
                     get_name, momentum_factors, count_limit_boards)
+from rs_data import fetch_universe, fetch_shares, fetch_klines, fetch_benchmark_log_ret
 
 # =====================================================================
 # 可调参数区
@@ -115,39 +116,20 @@ t_start = time.time()
 
 with TickFlow.free() as tf:
     # ---- 1.1 全 A 股池 ----
-    data = tf.universes.get("CN_Equity_A")
-    all_symbols = data["symbols"]
-    print(f"① 获取全 A 股池共 {len(all_symbols)} 只")
+    all_symbols = fetch_universe(tf, "CN_Equity_A", "① 获取全 A 股池共")
 
     # ---- 1.2 拉取总股本（用于估算总市值） ----
     # 免费版无市值接口，但标的信息里有 total_shares（总股本），
     # 总市值 ≈ 最新收盘价 × total_shares。
-    insts = with_rate_retry(tf.instruments.batch, all_symbols)
-    total_shares = {}
-    for inst in insts:
-        total_shares[inst["symbol"]] = inst.get("ext", {}).get("total_shares") or 0
-    print(f"② 拉取标的信息完成，含总股本的标的 {len(total_shares)} 只")
+    total_shares = fetch_shares(tf, all_symbols, "② 拉取标的信息完成，含总股本的标的")
 
     # ---- 1.3 批量拉取日 K 线（分批 + 限流重试） ----
-    # 5528 只 × 260 根单次请求过大，按 CHUNK 分批，兼顾稳定性与进度可见性。
-    dfs = {}
-    for i in range(0, len(all_symbols), CHUNK):
-        chunk = all_symbols[i:i + CHUNK]
-        part = with_rate_retry(tf.klines.batch, chunk,
-                               period="1d", count=N_DAYS, as_dataframe=True)
-        dfs.update(part)
-        print(f"    已拉取 {min(i + CHUNK, len(all_symbols))}/{len(all_symbols)} ...")
-    print(f"③ 日 K 线拉取完成，返回 {len(dfs)} 只")
+    # 5500+ 只 × 260 根单次请求过大，按 CHUNK 分批，兼顾稳定性与进度可见性。
+    dfs = fetch_klines(tf, all_symbols, N_DAYS, CHUNK, "③ 日 K 线拉取完成，返回")
 
     # ---- 1.4 基准指数：中证全指 K 线 ----
     # 用于计算个股相对大盘的对数超额收益。
-    bm = with_rate_retry(tf.klines.get, BENCHMARK,
-                         period="1d", count=N_DAYS, as_dataframe=True)
-    bm = bm.sort_values("trade_date").reset_index(drop=True)
-    bm_close = bm["close"].astype(float)
-    bm_ret = np.log(bm_close / bm_close.shift(1)).dropna()
-    bm_ret.index = bm["trade_date"].iloc[1:]  # 以 trade_date 为索引，便于对齐
-    print(f"④ 基准中证全指({BENCHMARK}) K 线 {len(bm)} 根")
+    bm_log_ret = fetch_benchmark_log_ret(tf, BENCHMARK, N_DAYS, "④ 基准中证全指")
 
 # =====================================================================
 # 2. 逐股计算因子
@@ -159,7 +141,7 @@ for sym in all_symbols:
         continue  # 次新股 / 长期停牌：历史不足，跳过
 
     df = df.sort_values("trade_date").reset_index(drop=True)
-    factors = momentum_factors(df, bm_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
+    factors = momentum_factors(df, bm_log_ret, RS_WIN, ACC_WIN, VOL_WIN, DD_WIN)
     if factors is None:
         continue  # 与基准对齐后历史仍不足
 

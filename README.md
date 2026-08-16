@@ -90,6 +90,14 @@ python stock_congestion.py
 
 监控自选股（环境变量 `STOCKS` 逗号分隔）的成交额拥挤度（EMA20/EMA120），附带历史百分位参考。
 
+### 市场集中度（成交额前5%占比）
+
+```bash
+python market_concentration.py
+```
+
+扫描全 A 股（CN_Equity_A）近30日成交额，逐日计算「成交额排名前5%个股合计 / 全市场总成交额」的市场集中度，输出最新值 + 近20个交易日趋势表。集中度越高代表资金越聚集于头部个股（结构性行情），回落则资金扩散/轮动。
+
 ### 中证800动量选股（旧版）
 
 ```bash
@@ -110,4 +118,5 @@ python stock_rs.py
 - `etf_oversold.py` — ETF 超卖反弹（生产用）
 - `etf_momentum.py` / `index_scan.py` / `stock_rs.py` — 旧版策略脚本
 - `stock_congestion.py` — 自选股拥挤度
+- `market_concentration.py` — 市场集中度（成交额前5%占比）
 - `temp/` — 实验脚本（不提交）
